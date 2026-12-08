@@ -115,6 +115,8 @@ supertonic = [
 ]
 webrtc = [
     "aiortc>=1.9.0,<1.16",
+    # pyOpenSSL 26.5 (with cryptography 51) breaks the aiortc 1.15 DTLS handshake.
+    "pyopenssl<26.5",
 ]
 whisper-mlx = [
     "lightning-whisper-mlx>=0.0.10; platform_system == 'Darwin'",
@@ -131,6 +133,7 @@ dev = [
     "pytest",
     "pytest-asyncio",
     "aiortc>=1.9.0,<1.16",
+    "pyopenssl<26.5",
 ]
 
 [tool.pytest.ini_options]
@@ -147,7 +150,7 @@ include = ["speech_to_speech*"]
 exclude = ["tests*"]
 
 [tool.setuptools.package-data]
-speech_to_speech = ["TTS/*.wav", "STV/*.json"]
+speech_to_speech = ["TTS/*.wav", "STV/*.json", "api/openai_realtime/console/*"]
 
 [tool.ruff]
 src = ["src"]
