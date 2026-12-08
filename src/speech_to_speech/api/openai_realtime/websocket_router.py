@@ -3,12 +3,15 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Event as ThreadingEvent
 from typing import Any, Callable, TypeVar
 
 import numpy as np
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from openai.types.realtime import (
     ConversationItemCreateEvent,
     ConversationItemDeleteEvent,
@@ -71,6 +74,8 @@ except ImportError:
     WEBRTC_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
+# Static browser console served at /console (see DESIGN.md).
+CONSOLE_DIR = Path(__file__).parent / "console"
 MAX_AUDIO_BATCH_BYTES = 6400
 # Upper bound on how long the event-driven send loop idles between output
 # and shutdown. Queue puts wake it sooner; the timeout is only a lost-wakeup
@@ -623,6 +628,13 @@ def create_app(
     app = FastAPI(lifespan=lifespan)
 
     llm_proxy_usage = mount_llm_proxy(app, llm_proxy_config)
+
+    # Browser console: static files only, it talks to /v1/realtime like any other client.
+    app.mount("/console", StaticFiles(directory=CONSOLE_DIR, html=True), name="console")
+
+    @app.get("/", include_in_schema=False)
+    async def root_redirect() -> RedirectResponse:
+        return RedirectResponse(url="/console/")
 
     def _claim_unit(transport: SessionTransport | None) -> PipelineUnit | None:
         """Atomically (between asyncio yield points) reserve the first idle unit.

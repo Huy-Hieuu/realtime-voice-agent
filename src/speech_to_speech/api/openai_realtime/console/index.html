@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Realtime Voice Agent · Console</title>
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="console.css" />
+    <script>
+      // Apply the saved or system theme before first paint, so there is no flash.
+      (() => {
+        const saved = localStorage.getItem("rva-theme");
+        const system = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        document.documentElement.dataset.theme = saved || system;
+      })();
+    </script>
+    <script type="module" src="console.js"></script>
+  </head>
+  <body>
+    <div class="demo-ribbon" id="demo-ribbon" hidden>
+      <span class="demo-ribbon-tag">Replay</span>
+      <span id="demo-ribbon-text">Recorded session. No server is connected.</span>
+      <button class="link-button" id="demo-exit" type="button">Exit replay</button>
+    </div>
+
+    <header class="topbar">
+      <a class="brand" href="./" aria-label="Realtime Voice Agent console home">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="1" y="1" width="30" height="30" rx="9" class="brand-mark-bg" />
+          <rect x="7" y="13" width="2.6" height="6" rx="1.3" class="brand-mark-user" />
+          <rect x="11.2" y="9" width="2.6" height="14" rx="1.3" class="brand-mark-user" />
+          <rect x="15.4" y="6" width="2.6" height="20" rx="1.3" class="brand-mark-agent" />
+          <rect x="19.6" y="10" width="2.6" height="12" rx="1.3" class="brand-mark-agent" />
+          <rect x="23.8" y="14" width="2.6" height="4" rx="1.3" class="brand-mark-agent" />
+        </svg>
+        <span class="brand-name">Realtime Voice Agent</span>
+        <span class="brand-sub">Console</span>
+      </a>
+
+      <div class="status-pill" id="status-pill" data-state="offline" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="status-text">Offline</span><span class="status-detail" id="status-detail"></span>
+      </div>
+
+      <button class="icon-button" id="theme-toggle" type="button" aria-label="Switch to light theme">
+        <svg viewBox="0 0 24 24" class="icon icon-sun" aria-hidden="true">
+          <circle cx="12" cy="12" r="4.2" />
+          <path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6" />
+        </svg>
+        <svg viewBox="0 0 24 24" class="icon icon-moon" aria-hidden="true">
+          <path d="M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6Z" />
+        </svg>
+      </button>
+    </header>
+
+    <main class="layout">
+      <section class="card stage" aria-labelledby="stage-title">
+        <h1 class="visually-hidden" id="stage-title">Voice session</h1>
+
+        <form class="endpoint" id="endpoint-form" autocomplete="off">
+          <label class="endpoint-field">
+            <span class="endpoint-label">Server</span>
+            <input id="endpoint-url" name="url" type="url" spellcheck="false" inputmode="url"
+              aria-label="Realtime WebSocket URL" />
+          </label>
+          <button class="button button-primary" id="connect-button" type="submit">Connect</button>
+          <button class="button button-ghost" id="demo-button" type="button" title="Replay a recorded session without a server">
+            Replay demo
+          </button>
+        </form>
+
+        <div class="viz" id="viz">
+          <canvas id="wave" aria-hidden="true"></canvas>
+          <div class="viz-legend" aria-hidden="true">
+            <span class="legend-item legend-user">You</span>
+            <span class="legend-item legend-agent">Agent</span>
+          </div>
+          <p class="viz-state" id="viz-state" aria-live="polite">Connect to start a voice session</p>
+        </div>
+
+        <ol class="pipeline" id="pipeline" aria-label="Pipeline stages">
+          <li class="pipeline-step" data-stage="vad"><span class="pipeline-name">VAD</span><span class="pipeline-hint">turn end</span></li>
+          <li class="pipeline-step" data-stage="stt"><span class="pipeline-name">STT</span><span class="pipeline-hint">transcribe</span></li>
+          <li class="pipeline-step" data-stage="llm"><span class="pipeline-name">LLM</span><span class="pipeline-hint">reply</span></li>
+          <li class="pipeline-step" data-stage="tts"><span class="pipeline-name">TTS</span><span class="pipeline-hint">speak</span></li>
+        </ol>
+
+        <div class="controls">
+          <div class="segmented" role="radiogroup" aria-label="Microphone mode">
+            <button type="button" role="radio" aria-checked="true" data-mode="vad" class="segmented-option">Hands-free</button>
+            <button type="button" role="radio" aria-checked="false" data-mode="ptt" class="segmented-option">Push to talk</button>
+          </div>
+
+          <button class="mic-button" id="mic-button" type="button" disabled aria-pressed="false">
+            <svg viewBox="0 0 24 24" class="icon" aria-hidden="true">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+            </svg>
+            <span class="mic-label" id="mic-label">Mic off</span>
+          </button>
+
+          <p class="controls-hint" id="controls-hint">Hands-free: the server detects when you stop talking.</p>
+        </div>
+      </section>
+
+      <section class="card transcript" aria-labelledby="transcript-title">
+        <header class="card-head">
+          <h2 class="card-title" id="transcript-title">Conversation</h2>
+          <button class="link-button" id="clear-button" type="button">Clear</button>
+        </header>
+        <ol class="messages" id="messages" aria-live="polite">
+          <li class="messages-empty" id="messages-empty">
+            Your words and the agent's replies appear here, live, as each stage finishes.
+          </li>
+        </ol>
+      </section>
+
+      <aside class="card latency" aria-labelledby="latency-title">
+        <header class="card-head">
+          <h2 class="card-title" id="latency-title">Turn latency</h2>
+          <span class="card-meta" id="latency-turn">No turns yet</span>
+        </header>
+
+        <div class="headline">
+          <div class="headline-value"><span id="headline-e2e">-</span><span class="headline-unit">s</span></div>
+          <div class="headline-label">End of speech to first reply audio<br /><span class="muted">server <code>e2e</code>, latest turn</span></div>
+        </div>
+
+        <dl class="bars" id="latency-bars"></dl>
+        <p class="footnote">Stages overlap, so they do not add up to <code>e2e</code>. Values come from <code>response.done</code> metadata <code>speech_to_speech.turn_latency</code>.</p>
+
+        <div class="history">
+          <h3 class="section-title">This session</h3>
+          <div class="sparkline-wrap">
+            <svg class="sparkline" id="sparkline" viewBox="0 0 280 56" preserveAspectRatio="none" aria-hidden="true"></svg>
+          </div>
+          <table class="history-table">
+            <thead>
+              <tr><th scope="col">Turn</th><th scope="col">STT</th><th scope="col">LLM</th><th scope="col">TTS</th><th scope="col">E2E</th></tr>
+            </thead>
+            <tbody id="history-body">
+              <tr class="history-empty"><td colspan="5">Timings land here after each reply.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="reference">
+          <h3 class="section-title">Reference run</h3>
+          <p class="reference-text">
+            GPU server, 40 Big Bench Audio questions, <code>Qwen/Qwen3.5-0.8B</code>. Stage p50:
+          </p>
+          <ul class="reference-chips">
+            <li><span class="chip-dot" data-stage="vad"></span>VAD 0.96 s</li>
+            <li><span class="chip-dot" data-stage="stt"></span>STT 0.30 s</li>
+            <li><span class="chip-dot" data-stage="llm"></span>LLM 1.40 s</li>
+            <li><span class="chip-dot" data-stage="tts"></span>TTS 0.34 s</li>
+            <li><span class="chip-dot" data-stage="e2e"></span>E2E 3.17 s</li>
+          </ul>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <span>OpenAI Realtime protocol over WebSocket at <code>/v1/realtime</code>. 16 kHz PCM16 in and out.</span>
+      <a href="https://github.com/Huy-Hieuu/realtime-voice-agent" rel="noopener">Source</a>
+    </footer>
+  </body>
+</html>

@@ -43,6 +43,7 @@ class RealtimeServer:
         logger.info(
             f"OpenAI Realtime API starting on ws://{self.host}:{self.port}/v1/realtime (pool size {len(self.pool)})"
         )
+        logger.info(f"Browser console at http://{self.host}:{self.port}/console/")
 
         config = uvicorn.Config(
             app,

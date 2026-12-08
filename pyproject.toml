@@ -147,7 +147,7 @@ include = ["speech_to_speech*"]
 exclude = ["tests*"]
 
 [tool.setuptools.package-data]
-speech_to_speech = ["TTS/*.wav", "STV/*.json"]
+speech_to_speech = ["TTS/*.wav", "STV/*.json", "api/openai_realtime/console/*"]
 
 [tool.ruff]
 src = ["src"]
