@@ -22,6 +22,7 @@ def test_root_redirects_to_console(client):
     assert response.status_code == 307
     assert response.headers["location"] == "/console/"
 
+
 def test_console_page_and_assets_are_served(client):
     page = client.get("/console/")
     assert page.status_code == 200
