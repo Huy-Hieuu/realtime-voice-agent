@@ -68,7 +68,7 @@ The design system behind it is written down in [DESIGN.md](DESIGN.md).
 <table>
   <tr>
     <td width="50%" valign="top"><a href="docs/images/console-light.png"><img alt="The console in the light theme after a three-turn live session, with the conversation and the latency panel" src="docs/images/console-light.png"></a><br><sub><b>Light theme.</b> The same live session, one click on the theme toggle later.</sub></td>
-    <td width="50%" valign="top"><a href="docs/images/latency-panel.png"><img alt="Close-up of the turn latency panel: the end-of-speech to first-audio headline, VAD, STT, LLM and TTS bars, the session sparkline and the per-turn history table" src="docs/images/latency-panel.png"></a><br><sub><b>Turn latency.</b> Stage bars, a session sparkline and a history table from real server metadata.</sub></td>
+    <td width="50%" valign="top"><a href="docs/images/latency-panel.png"><img alt="The turn latency panel in the dark and light themes side by side: the end-of-speech to first-audio headline, VAD, STT, LLM and TTS bars, the session sparkline, the per-turn history table and the GPU reference chips" src="docs/images/latency-panel.png"></a><br><sub><b>Turn latency.</b> Stage bars, a session sparkline and a history table from real server metadata.</sub></td>
   </tr>
   <tr>
     <td valign="top"><a href="docs/images/console-mobile.png"><img alt="The console on two 390 pixel wide phones, one in the dark theme and one in the light theme, during a live session" src="docs/images/console-mobile.png"></a><br><sub><b>On a phone.</b> Every panel at 390px, in both themes.</sub></td>
@@ -122,19 +122,16 @@ Each stage runs in its own thread, and queues connect the stages.
 The server speaks the OpenAI Realtime protocol over WebSocket and serves the browser console from the same port.
 
 ```mermaid
-%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#f0fdfa', 'primaryTextColor': '#0f141b', 'primaryBorderColor': '#0d9488', 'lineColor': '#566072', 'clusterBkg': '#ffffff', 'clusterBorder': '#cdd3dc', 'fontFamily': 'ui-sans-serif, system-ui, sans-serif'}}}%%
 flowchart LR
-  subgraph Clients
-    WEB[Browser console<br/>/console/]
-    MIC[Mic and speaker client<br/>speech-to-speech talk]
-  end
-  WEB & MIC -- 16 kHz PCM16 over WebSocket --> VAD
-  subgraph Server["Server: speech-to-speech serve"]
-    VAD[VAD<br/>Silero VAD + Smart Turn v3.2] --> STT[STT<br/>nvidia/parakeet-tdt-0.6b-v3]
+  WEB[Browser console<br/>/console/] <-- 16 kHz PCM16 and events --> WS
+  MIC[Mic and speaker client<br/>speech-to-speech talk] <-- 16 kHz PCM16 and events --> WS
+  subgraph Server["speech-to-speech serve"]
+    WS[Realtime API<br/>WebSocket /v1/realtime] --> VAD[VAD<br/>Silero VAD + Smart Turn v3.2]
+    VAD --> STT[STT<br/>nvidia/parakeet-tdt-0.6b-v3]
     STT --> LLM[LLM<br/>Qwen/Qwen3.5-4B]
     LLM --> TTS[TTS<br/>Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice]
+    TTS -- reply audio and turn latency --> WS
   end
-  TTS -- reply audio, transcript, turn latency --> WEB & MIC
 ```
 
 These are the pipeline defaults on Linux with CUDA.
@@ -144,14 +141,13 @@ On a Mac the STT and TTS stages use MLX builds of the same models.
 One voice turn, as the console sees it:
 
 ```mermaid
-%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#f0fdfa', 'primaryTextColor': '#0f141b', 'primaryBorderColor': '#0d9488', 'lineColor': '#566072', 'actorBkg': '#f0fdfa', 'actorBorder': '#0d9488', 'noteBkgColor': '#fff7ed', 'noteBorderColor': '#c2650a', 'fontFamily': 'ui-sans-serif, system-ui, sans-serif'}}}%%
 sequenceDiagram
   participant B as Browser console
   participant S as Realtime server
   B->>S: input_audio_buffer.append (mic frames)
   S-->>B: input_audio_buffer.speech_started
   S-->>B: input_audio_transcription.delta (live words)
-  Note over S: Smart Turn decides the turn is over,<br/>STT final, LLM writes the first sentence
+  Note over S: Smart Turn decides the turn is over,<br/>STT final, LLM writes the first sentences.<br/>speech_stopped is held until the reply is ready.
   S-->>B: speech_stopped, transcription.completed, response.created
   S-->>B: response.output_audio.delta (reply audio, streamed)
   S-->>B: response.done with speech_to_speech.turn_latency
