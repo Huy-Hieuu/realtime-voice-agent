@@ -58,6 +58,8 @@ except (ImportError, ModuleNotFoundError) as e:
 class VADHandler(BaseHandler[VADIn, VADOut]):
     """Emit speech audio at segment end, with optional cumulative snapshots during capture."""
 
+    finished_reopen_ms: int = 0
+
     def setup(
         self,
         should_listen: Event,
@@ -74,6 +76,7 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
         realtime_processing_pause: float = 0.5,
         text_output_queue: Queue[TextEventItem] | None = None,
         speculative_reopen_ms: int = 800,
+        finished_reopen_ms: int = 0,
         unanswered_reopen_ms: int = 7000,
         short_segment_merge_ms: int = 0,
         smart_turn: bool = True,
@@ -100,6 +103,7 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
         self.text_output_queue = text_output_queue
         self.speculative_turns = speculative_turns
         self.speculative_reopen_ms = speculative_reopen_ms
+        self.finished_reopen_ms = finished_reopen_ms
         self.short_segment_merge_ms = max(0, short_segment_merge_ms)
         self._last_turn_detection: dict | None = None
         self.smart_turn_analyzer = None
@@ -869,10 +873,16 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
                 # The grace only delays response commits. Resumed speech
                 # follows the existing candidate/revision flow and makes
                 # this revision stale before assistant output is released.
+                finished_hold_ms = None
+                if self.finished_reopen_ms > 0:
+                    # Finished words outweigh one doubt of Smart Turn, but do not cancel it.
+                    incomplete = self._last_smart_turn_status == "incomplete"
+                    finished_hold_ms = self.speculative_reopen_ms if incomplete else self.finished_reopen_ms
                 self.speculative_turns.segment_finalized(
                     end_ms,
                     output_hold_ms=reopen_grace_ms,
                     processing_delay_ms=processing_delay_ms,
+                    finished_hold_ms=finished_hold_ms,
                 )
                 # Queue the provider boundary before yielding downstream. The
                 # next microphone chunk can then never overtake this commit.

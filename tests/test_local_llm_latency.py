@@ -4,6 +4,7 @@ from threading import Event, Lock
 from types import SimpleNamespace
 
 import pytest
+import torch
 from openai.types.realtime import RealtimeSessionCreateRequest
 
 import speech_to_speech.LLM.language_model as language_model
@@ -12,6 +13,7 @@ from speech_to_speech.LLM.chat import Chat, make_user_message
 from speech_to_speech.LLM.language_model import LanguageModelHandler, VisionLanguageModelHandler
 from speech_to_speech.LLM.lm_output_processor import LMOutputProcessor
 from speech_to_speech.pipeline.messages import EndOfResponse, GenerateResponseRequest, LLMResponseChunk
+from speech_to_speech.pipeline.speculative_turns import SpeculativeTurnTracker, TurnGateAction
 from speech_to_speech.pipeline.turn_latency import TurnLatencyStore
 
 
@@ -153,3 +155,42 @@ def test_transformers_cleanup_reuses_streamer(monkeypatch, handler_type, interru
             assert tracker.llm_s is not None
         assert handler.streamer.text_queue.empty()
     assert not reads_after_end
+
+
+@pytest.mark.parametrize("end_logit,finished", [(5.0, True), (-5.0, False)])
+def test_end_of_turn_check_reads_the_token_after_the_user_words(end_logit, finished):
+    end_token, seen = 7, []
+
+    class Inputs(dict):
+        input_ids = [end_token]
+
+        def to(self, device):
+            return self
+
+    class Tokenizer:
+        def apply_chat_template(self, messages, tokenize):
+            return "".join(f"<{m['role']}>{m['content']}</s>" for m in messages)
+
+        def __call__(self, text, **kwargs):
+            seen.append(text)
+            return Inputs()
+
+    def model(**kwargs):
+        logits = torch.zeros(1, 1, 8)
+        logits[0, 0, end_token] = end_logit
+        return SimpleNamespace(logits=logits)
+
+    handler = object.__new__(LanguageModelHandler)
+    handler.tokenizer = Tokenizer()
+    handler.model = model
+    model.device = "cpu"
+    handler.end_of_turn_threshold = 0.7
+    tracker = handler.speculative_turns = SpeculativeTurnTracker()
+    tracker.speech_started(0)
+    tracker.segment_finalized(1000, output_hold_ms=60000, finished_hold_ms=0)
+    messages = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "How many? "}]
+
+    handler._judge_end_of_turn(messages, language_model.StreamContext(turn_id="turn_1", turn_revision=0))
+
+    assert seen == [" </s>", "<system>Be brief.</s><user>How many?"]
+    assert (tracker.gate("turn_1", 0).action is TurnGateAction.ACCEPT) is finished

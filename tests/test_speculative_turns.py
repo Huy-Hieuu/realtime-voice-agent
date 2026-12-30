@@ -407,6 +407,50 @@ def test_output_hold_and_processing_delay_have_separate_deadlines(clock, hold_ms
     assert tracker.phase == TurnPhase.ANSWERING
 
 
+def test_finished_turn_releases_output_at_the_shorter_hold(clock):
+    tracker = SpeculativeTurnTracker()
+    tracker.speech_started(0)
+    tracker.segment_finalized(1000, output_hold_ms=2000, finished_hold_ms=1000)
+    clock[0] += 0.3  # The time spent on transcription and the check counts toward the hold.
+    assert tracker.awaits_finished_check("turn_1", 0)
+
+    tracker.turn_finished("turn_1", 0)
+
+    assert not tracker.awaits_finished_check("turn_1", 0)
+    clock[0] = 100.999
+    assert tracker.gate("turn_1", 0, commit=True).action is HOLD
+    clock[0] = 101.001
+    assert tracker.gate("turn_1", 0, commit=True).action is ACCEPT
+
+
+def test_finished_check_of_a_superseded_revision_keeps_the_new_hold(clock):
+    tracker = SpeculativeTurnTracker()
+    tracker.speech_started(0)
+    tracker.segment_finalized(1000, output_hold_ms=2000, finished_hold_ms=500)
+    reopen(tracker)
+    tracker.segment_finalized(2000, output_hold_ms=2000, finished_hold_ms=500)
+
+    assert not tracker.awaits_finished_check("turn_1", 0)
+    tracker.turn_finished("turn_1", 0)
+
+    clock[0] += 1.0
+    assert tracker.gate("turn_1", 1, commit=True).action is HOLD
+
+
+@pytest.mark.parametrize("finished_ms,complete,hold_s", [(0, True, None), (300, True, 0.3), (300, False, 0.8)])
+def test_vad_sets_the_finished_hold_one_step_below_smart_turn(clock, finished_ms, complete, hold_s):
+    handler = _vad_handler_for_iterator(_StaticVADIterator(triggered=False, vad_output=None))
+    handler.finished_reopen_ms = finished_ms
+    handler.smart_turn_analyzer = _StaticSmartTurnAnalyzer(
+        SmartTurnResult(complete=complete, probability=0.9 if complete else 0.2, inference_ms=12.5)
+    )
+
+    _drive_final_segment(handler)
+
+    deadline = handler.speculative_turns._finished_deadline
+    assert deadline == (None if hold_s is None else pytest.approx(100.0 + hold_s))
+
+
 def test_push_to_talk_pause_expires_output_hold_without_advancing_audio_cap(clock):
     tracker = SpeculativeTurnTracker()
     tracker.speech_started(0)

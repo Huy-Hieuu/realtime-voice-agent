@@ -818,8 +818,11 @@ class LanguageModelHandler(BaseLanguageModelHandler):
     pipe: Pipeline
     streamer: TextIteratorStreamer
 
-    def setup(self, compile: bool = False, **kwargs: Any) -> None:  # type: ignore[override]
+    def setup(  # type: ignore[override]
+        self, compile: bool = False, end_of_turn_threshold: float = 0.6, **kwargs: Any
+    ) -> None:
         self._compile = compile and kwargs.get("backend", "transformers") == "transformers"
+        self.end_of_turn_threshold = end_of_turn_threshold
         super().setup(**kwargs)
         logger.info(f"LLM Backend: {self.backend}")
         self.warmup()
@@ -926,6 +929,7 @@ class LanguageModelHandler(BaseLanguageModelHandler):
                     # cuDNN plans each convolution again for every new prompt length,
                     # which costs about 0.2 s per reply on a hybrid model such as Qwen3.5.
                     with torch.backends.cudnn.flags(enabled=False):
+                        self._judge_end_of_turn(chat_messages, ctx)
                         self.pipe(chat_prompt, **self.gen_kwargs)
 
             thread = Thread(target=_locked_pipe)
@@ -934,6 +938,30 @@ class LanguageModelHandler(BaseLanguageModelHandler):
             self._finish_transformers_generation(thread)
             if self.device == "mps":
                 torch.mps.empty_cache()
+
+    def _judge_end_of_turn(self, chat_messages: list[dict[str, Any]], ctx: StreamContext) -> None:
+        """Shorten the reopen grace when the model expects the user's message to end here."""
+        turns = self.speculative_turns
+        if turns is None or not turns.awaits_finished_check(ctx.turn_id, ctx.turn_revision):
+            return
+        assert ctx.turn_id is not None and ctx.turn_revision is not None
+        message = chat_messages[-1]
+        if message["role"] != "user" or not isinstance(message["content"], str) or not message["content"].strip():
+            return
+        words = message["content"].strip()
+        prompt = str(self.tokenizer.apply_chat_template(chat_messages, tokenize=False))
+        before, found, closing = prompt.rpartition(words)
+        if not found or not closing:
+            return
+        end_token = self.tokenizer(closing, add_special_tokens=False).input_ids[0]
+        inputs = self.tokenizer(before + words, add_special_tokens=False, return_tensors="pt").to(self.model.device)
+        with torch.inference_mode():
+            logits = self.model(**inputs, logits_to_keep=1, use_cache=False).logits[0, -1]
+        probability = logits.float().softmax(-1)[end_token].item()
+        finished = probability >= self.end_of_turn_threshold
+        logger.info("End of turn: %s (p=%.3f)", "finished" if finished else "unfinished", probability)
+        if finished:
+            turns.turn_finished(ctx.turn_id, ctx.turn_revision)
 
     def _build_compaction_generate_fn(self) -> CompactGenerateFn:
         if self.backend == "mlx":

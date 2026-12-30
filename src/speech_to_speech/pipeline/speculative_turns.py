@@ -79,6 +79,7 @@ class SpeculativeTurnTracker:
         self._last_final_audio_ms: int | None = None
         self._processing_deadline: float | None = None
         self._unanswered_reopen_ms = 7000
+        self._finished_deadline: float | None = None
         self.wait_observer: Callable[[str, int, float, float], None] | None = None
 
     @property
@@ -146,8 +147,18 @@ class SpeculativeTurnTracker:
             turn_id, revision = self.start_turn()
             return turn_id, revision, False
 
-    def segment_finalized(self, audio_ms: int, output_hold_ms: int = 0, processing_delay_ms: int = 0) -> None:
-        """Record audio timing and both Smart Turn deadlines for this revision."""
+    def segment_finalized(
+        self,
+        audio_ms: int,
+        output_hold_ms: int = 0,
+        processing_delay_ms: int = 0,
+        finished_hold_ms: int | None = None,
+    ) -> None:
+        """Record audio timing and both Smart Turn deadlines for this revision.
+
+        ``finished_hold_ms`` is the shorter hold that applies once the words
+        themselves are judged finished; None keeps the full hold.
+        """
         with self._condition:
             if self._current is None or self._blocks_reopen_locked(self._current.turn_id, self._current.revision):
                 return
@@ -155,8 +166,30 @@ class SpeculativeTurnTracker:
             self._last_final_audio_ms = audio_ms
             now = time.monotonic()
             self._processing_deadline = now + max(0, processing_delay_ms) / 1000.0
+            self._finished_deadline = None if finished_hold_ms is None else now + finished_hold_ms / 1000.0
             self.start_reopen_grace(self._current.turn_id, self._current.revision, max(0, output_hold_ms) / 1000.0)
             self._condition.notify_all()
+
+    def awaits_finished_check(self, turn_id: str | None, revision: int | None) -> bool:
+        """Whether judging this turn's words finished would release its output earlier."""
+        with self._condition:
+            grace = self._reopen_grace
+            return (
+                turn_id is not None
+                and revision is not None
+                and grace is not None
+                and self._grace_matches_locked(turn_id, revision)
+                and self._finished_deadline is not None
+                and self._finished_deadline < grace.deadline
+            )
+
+    def turn_finished(self, turn_id: str, revision: int) -> None:
+        """Shorten the reopen grace: the words of this revision are a finished turn."""
+        with self._condition:
+            if self.awaits_finished_check(turn_id, revision):
+                assert self._finished_deadline is not None
+                self._reopen_grace = _ReopenGrace(turn_id, revision, self._finished_deadline)
+                self._condition.notify_all()
 
     def segment_discarded(self) -> None:
         """End detected speech that VAD cannot release as a valid segment."""

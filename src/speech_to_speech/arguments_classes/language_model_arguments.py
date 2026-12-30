@@ -42,6 +42,13 @@ class LanguageModelHandlerArguments(LanguageModelBaseArguments):
             "Each token takes about a third of the time; startup takes up to a minute longer. Default is False."
         },
     )
+    llm_end_of_turn_threshold: float = field(
+        default=0.6,
+        metadata={
+            "help": "Probability of the end-of-message token right after the user's words, from which a turn counts as "
+            "finished. Used only with --finished_reopen_ms. Default is 0.6, chosen for Qwen3.5-0.8B on 60 spoken questions."
+        },
+    )
     llm_is_vlm: bool = field(
         default=False,
         metadata={
