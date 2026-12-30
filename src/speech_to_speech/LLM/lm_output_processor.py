@@ -126,10 +126,12 @@ class LMOutputProcessor(BaseHandler[LLMOut, TTSIn | PipelineEvent]):
             )
         )
 
-    def _turn_output_allowed(self, turn_id: str | None, turn_revision: int | None) -> bool:
+    def _turn_output_allowed(
+        self, turn_id: str | None, turn_revision: int | None, *, hold_for_grace: bool = True
+    ) -> bool:
         if self.speculative_turns is None:
             return True
-        return self.speculative_turns.wait_for_gate(turn_id, turn_revision)
+        return self.speculative_turns.wait_for_gate(turn_id, turn_revision, hold_for_grace=hold_for_grace)
 
     def process(self, lm_output: LLMOut) -> Iterator[TTSIn | PipelineEvent]:
         """
@@ -212,9 +214,12 @@ class LMOutputProcessor(BaseHandler[LLMOut, TTSIn | PipelineEvent]):
             logger.warning("LMOutputProcessor received unexpected type: %s", type(lm_output))
             return
 
+        # Text goes on to TTS during the reopen grace: TTS commits the turn before
+        # its first audio, and the send loop holds the text event until then.
         if not self._turn_output_allowed(
             lm_output.turn_id,
             lm_output.turn_revision,
+            hold_for_grace=any(isinstance(part, AssistantToolCallPart) for part in lm_output.parts),
         ):
             logger.debug("Dropping stale LLM chunk for turn=%s rev=%s", lm_output.turn_id, lm_output.turn_revision)
             return

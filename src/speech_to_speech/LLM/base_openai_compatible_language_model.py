@@ -614,7 +614,8 @@ class BaseOpenAICompatibleHandler(BaseHandler[LLMIn, LLMOut], ABC):
     def _turn_output_allowed(self, turn_id: str | None, turn_revision: int | None) -> bool:
         if self.speculative_turns is None:
             return True
-        return self.speculative_turns.wait_for_gate(turn_id, turn_revision)
+        # The reopen grace holds audio and history downstream, not generation.
+        return self.speculative_turns.wait_for_gate(turn_id, turn_revision, hold_for_grace=False)
 
     def _apply_config(
         self,

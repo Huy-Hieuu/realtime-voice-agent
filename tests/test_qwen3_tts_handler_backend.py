@@ -641,12 +641,26 @@ def test_process_waits_for_pending_reopen_and_drops_stale_end_of_response():
     assert outputs == []
 
 
-def test_process_waits_for_reopen_grace_and_drops_stale_tts_input():
+def test_process_synthesizes_during_reopen_grace_and_drops_stale_audio(monkeypatch):
     tracker = SpeculativeTurnTracker()
     tracker.start_turn()
     tracker.start_reopen_grace("turn_1", 0, grace_s=0.5)
     handler = object.__new__(Qwen3TTSHandler)
+    handler.cancel_scope = None
     handler.speculative_turns = tracker
+    handler.ref_audio = "TTS/ref_audio.wav"
+    handler.language = "English"
+    handler.backend = "mlx"
+    handler.queue_in = Queue()
+    handler.model = SimpleNamespace(config=SimpleNamespace(tts_model_type="base"))
+    monkeypatch.setattr(qwen3_tts_module.console, "print", lambda *args, **kwargs: None)
+    synthesized = Event()
+
+    def _process_voice_clone(text, language=None, timer=None):
+        synthesized.set()
+        yield np.zeros(512, dtype=np.int16)
+
+    handler._process_voice_clone = _process_voice_clone
     done = Event()
     outputs = []
 
@@ -665,7 +679,9 @@ def test_process_waits_for_reopen_grace_and_drops_stale_tts_input():
     thread = Thread(target=run_process)
     thread.start()
 
+    assert synthesized.wait(0.3)
     assert not done.wait(0.05)
+    assert not tracker.is_committed("turn_1", 0)
     candidate_revision = tracker.begin_reopen_candidate("turn_1", 0)
     assert tracker.confirm_reopen_candidate("turn_1", 0, candidate_revision)
     assert done.wait(1.0)
@@ -699,7 +715,7 @@ def test_process_waits_for_reopen_grace_and_drops_stale_end_of_response():
     assert outputs == []
 
 
-def test_process_commits_turn_before_generating_audio(monkeypatch, caplog):
+def test_process_commits_turn_before_releasing_audio(monkeypatch, caplog):
     tracker = SpeculativeTurnTracker()
     tracker.start_turn()
     handler = object.__new__(Qwen3TTSHandler)
@@ -716,6 +732,8 @@ def test_process_commits_turn_before_generating_audio(monkeypatch, caplog):
     handler._apply_session_voice_override = lambda model_type, runtime_config=None, response=None: None
 
     def _process_voice_clone(text, language=None, timer=None):
+        assert not tracker.is_committed("turn_1", 0)
+        yield np.zeros(512, dtype=np.int16)
         assert tracker.is_committed("turn_1", 0)
         yield np.zeros(512, dtype=np.int16)
 
@@ -735,7 +753,7 @@ def test_process_commits_turn_before_generating_audio(monkeypatch, caplog):
             )
         )
 
-    assert len(outputs) == 1
+    assert len(outputs) == 2
     assert tracker.is_committed("turn_1", 0)
     assert "Last speech detected to first speech out:" in caplog.text
 

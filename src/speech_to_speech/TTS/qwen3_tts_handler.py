@@ -839,10 +839,11 @@ class Qwen3TTSHandler(BaseTTSHandler):
             yield AUDIO_RESPONSE_DONE
             return
 
+        # Synthesis starts during the reopen grace; the first audio below waits for it.
         if speculative_turns and not speculative_turns.wait_for_gate(
             tts_input.turn_id,
             tts_input.turn_revision,
-            commit=True,
+            hold_for_grace=False,
         ):
             logger.debug("Dropping stale TTS input for turn=%s rev=%s", tts_input.turn_id, tts_input.turn_revision)
             return
@@ -882,6 +883,15 @@ class Qwen3TTSHandler(BaseTTSHandler):
                 first_audio = True
                 for audio_chunk in audio_iter:
                     if first_audio:
+                        if speculative_turns and not speculative_turns.wait_for_gate(
+                            tts_input.turn_id,
+                            tts_input.turn_revision,
+                            commit=True,
+                        ):
+                            logger.debug(
+                                "Dropping stale audio for turn=%s rev=%s", tts_input.turn_id, tts_input.turn_revision
+                            )
+                            return
                         self._log_first_audio_latency(tts_input, timer)
                         first_audio = False
                     yield audio_chunk
