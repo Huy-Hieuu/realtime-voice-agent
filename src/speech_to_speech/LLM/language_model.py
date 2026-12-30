@@ -909,7 +909,10 @@ class LanguageModelHandler(BaseLanguageModelHandler):
                 with lock:
                     if tracker is not None:
                         tracker.start_llm()
-                    self.pipe(chat_prompt, **self.gen_kwargs)
+                    # cuDNN plans each convolution again for every new prompt length,
+                    # which costs about 0.2 s per reply on a hybrid model such as Qwen3.5.
+                    with torch.backends.cudnn.flags(enabled=False):
+                        self.pipe(chat_prompt, **self.gen_kwargs)
 
             thread = Thread(target=_locked_pipe)
             thread.start()
