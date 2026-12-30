@@ -35,6 +35,13 @@ class LanguageModelHandlerArguments(LanguageModelBaseArguments):
         default=False,
         metadata={"help": "Whether to use sampling; set this to False for deterministic outputs. Default is False."},
     )
+    llm_compile: bool = field(
+        default=False,
+        metadata={
+            "help": "Compile the decode step of a text model on CUDA (Transformers static cache and torch.compile). "
+            "Each token takes about a third of the time; startup takes up to a minute longer. Default is False."
+        },
+    )
     llm_is_vlm: bool = field(
         default=False,
         metadata={

@@ -24,6 +24,7 @@ from transformers import (
     AutoModelForImageTextToText,
     AutoProcessor,
     AutoTokenizer,
+    CompileConfig,
     Pipeline,
     PreTrainedModel,
     PreTrainedTokenizerBase,
@@ -100,6 +101,9 @@ except ImportError:
     HAS_MLX_VLM = False
 
 logger = logging.getLogger(__name__)
+
+# Static cache size for compiled decoding. A longer prompt plus reply recompiles once.
+COMPILED_CACHE_TOKENS = 8192
 
 
 @runtime_checkable
@@ -813,7 +817,8 @@ class LanguageModelHandler(BaseLanguageModelHandler):
     pipe: Pipeline
     streamer: TextIteratorStreamer
 
-    def setup(self, **kwargs: Any) -> None:  # type: ignore[override]
+    def setup(self, compile: bool = False, **kwargs: Any) -> None:  # type: ignore[override]
+        self._compile = compile and kwargs.get("backend", "transformers") == "transformers"
         super().setup(**kwargs)
         logger.info(f"LLM Backend: {self.backend}")
         self.warmup()
@@ -849,6 +854,14 @@ class LanguageModelHandler(BaseLanguageModelHandler):
                 "stopping_criteria": StoppingCriteriaList([self._cancel_criteria]),
                 **gen_kwargs,
             }
+            if self._compile:
+                # transformers compiles the decode step whenever the cache is static.
+                # The default mode avoids CUDA graphs, which fail next to the other models of the pipeline.
+                self.gen_kwargs |= {
+                    "cache_implementation": "static",
+                    "max_cache_len": COMPILED_CACHE_TOKENS,
+                    "compile_config": CompileConfig(mode="default"),
+                }
 
     def _generate(
         self,
@@ -981,6 +994,9 @@ class LanguageModelHandler(BaseLanguageModelHandler):
                 "max_new_tokens": self.gen_kwargs["max_new_tokens"],
                 **self.gen_kwargs,
             }
+            if self._compile:
+                # The one-word reply below can be too short to reach the compiled decode step.
+                warmup_gen_kwargs["min_new_tokens"] = min(8, self.gen_kwargs["max_new_tokens"])
 
             if self.device == "cuda":
                 start_event = torch.cuda.Event(enable_timing=True)
