@@ -60,7 +60,9 @@ class LMOutputProcessor(BaseHandler[LLMOut, TTSIn | PipelineEvent]):
         self.speculative_turns = speculative_turns
         self.text_output_queue = text_output_queue
         self.detect_llm_output_language = detect_llm_output_language
-        self._language_detector = language_detection.warm_language_detector() if detect_llm_output_language else None
+        # The assistant can answer outside Parakeet's recognition languages. Built here,
+        # because building it during the first reply blocks every stage for about a second.
+        self._language_detector = language_detection.warm_language_detector()
         self._response_key: str | None = None
         self._tool_call_ids: list[str] = []
         self._output_sequence = 0
@@ -93,9 +95,6 @@ class LMOutputProcessor(BaseHandler[LLMOut, TTSIn | PipelineEvent]):
         # A few short streamed parts can make one detectable sentence. Keep only
         # a bounded window for this response.
         self._assistant_language_probe = (self._assistant_language_probe + " " + text).strip()[-256:]
-        # The assistant can answer outside Parakeet's recognition languages.
-        if self._language_detector is None:
-            self._language_detector = language_detection.warm_language_detector()
         try:
             self._detected_assistant_language = language_detection.detect_language_from_text(
                 self._assistant_language_probe,

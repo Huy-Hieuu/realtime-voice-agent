@@ -537,20 +537,19 @@ def test_llm_output_language_falls_back_on_short_text_and_resets_per_response(mo
     assert code("Oui.") is None
 
 
-def test_llm_output_language_disabled_keeps_input_language_without_warming(monkeypatch):
-    monkeypatch.setattr(
-        language_detection,
-        "warm_language_detector",
-        lambda: (_ for _ in ()).throw(AssertionError("should not warm")),
-    )
+def test_llm_output_language_disabled_keeps_input_language_and_loads_the_detector_at_setup(monkeypatch):
+    loads = []
+    monkeypatch.setattr(language_detection, "warm_language_detector", lambda: loads.append(1))
     processor = LMOutputProcessor.__new__(LMOutputProcessor)
     processor.setup()
+    assert loads == [1]
 
     outputs = list(
         processor.process(LLMResponseChunk(text="Bonjour, je peux vous aider aujourd'hui.", language_code="en"))
     )
 
     assert next(item for item in outputs if isinstance(item, TTSInput)).language_code == "en"
+    assert loads == [1]
 
 
 def test_ambiguous_assistant_chunk_does_not_force_a_tts_language():
