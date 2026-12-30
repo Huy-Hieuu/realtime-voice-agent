@@ -1,3 +1,4 @@
+import time
 from contextlib import nullcontext
 from threading import Event, Lock
 from types import SimpleNamespace
@@ -75,8 +76,12 @@ def test_local_ttft_precedes_sentence_batching_and_trailing_reply(monkeypatch, t
 
 
 @pytest.mark.parametrize("handler_type", [LanguageModelHandler, VisionLanguageModelHandler])
-@pytest.mark.parametrize("interrupt", [None, "cancel", "shutdown"])
-def test_transformers_cleanup_consumes_end_marker_once_and_reuses_streamer(monkeypatch, handler_type, interrupt):
+@pytest.mark.parametrize(
+    "interrupt,first_token_delay_s",
+    # The last case cancels a reply whose first token arrives after the streamer's read timeout.
+    [(None, 0), ("cancel", 0), ("shutdown", 0), ("cancel", 0.05)],
+)
+def test_transformers_cleanup_reuses_streamer(monkeypatch, handler_type, interrupt, first_token_delay_s):
     handler = object.__new__(handler_type)
     handler.backend = "transformers"
     handler.device = "cpu"
@@ -116,6 +121,7 @@ def test_transformers_cleanup_consumes_end_marker_once_and_reuses_streamer(monke
             handler.cancel_scope.cancel()
         elif mode == "shutdown":
             handler.stop_event.set()
+        time.sleep(first_token_delay_s)
         handler.streamer.on_finalized_text("Discarded. " if mode else "Hello. ")
         handler.streamer.on_finalized_text("Pending. " if mode else "", stream_end=True)
 

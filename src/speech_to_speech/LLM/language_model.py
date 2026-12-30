@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator, Sized
 from queue import Empty
 from threading import Lock, Thread
 from time import perf_counter
-from typing import Any, Literal, Optional, Protocol, runtime_checkable
+from typing import Any, Literal, Optional, Protocol, cast, runtime_checkable
 
 import torch
 from nltk import sent_tokenize
@@ -141,7 +141,6 @@ class StreamContext(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    stream_exhausted: bool = False
     cancelled: bool = False
     stopped: bool = False
     raw_generated_text: str = ""
@@ -264,18 +263,17 @@ class BaseLanguageModelHandler(BaseHandler[LLMIn, LLMOut], ABC):
         """Close the MLX generator to release resources immediately."""
         token_iter.close()
 
-    def _finish_transformers_generation(self, thread: Thread, ctx: StreamContext) -> None:
-        """Stop generation, drain unfinished output, and join the thread."""
+    def _finish_transformers_generation(self, thread: Thread) -> None:
+        """Stop generation, join the thread, and discard unread output."""
         self._cancel_criteria.cancel()
-        # TextIteratorStreamer consumes its end marker once; reading again waits
-        # for its queue timeout even though generation has already finished.
-        if not ctx.stream_exhausted:
-            try:
-                for _ in self.streamer:
-                    pass
-            except Empty:
-                pass
         thread.join(timeout=5.0)
+        # The streamer is shared: a leftover end marker would cut every later reply.
+        self._discard_streamed_text()
+
+    def _discard_streamed_text(self) -> None:
+        text_queue = cast(TextIteratorStreamer, self.streamer).text_queue
+        with text_queue.mutex:
+            text_queue.queue.clear()
 
     # ------------------------------------------------------------------
     # Shared helpers
@@ -535,7 +533,6 @@ class BaseLanguageModelHandler(BaseHandler[LLMIn, LLMOut], ABC):
             try:
                 token = next(token_iter)
             except StopIteration:
-                ctx.stream_exhausted = True
                 break
             except Empty:
                 if self._check_stop(gen, ctx):
@@ -917,7 +914,7 @@ class LanguageModelHandler(BaseLanguageModelHandler):
             thread = Thread(target=_locked_pipe)
             thread.start()
             yield from self._stream_tokens(self.streamer, gen, language_code, ctx, runtime_config, response)
-            self._finish_transformers_generation(thread, ctx)
+            self._finish_transformers_generation(thread)
             if self.device == "mps":
                 torch.mps.empty_cache()
 
@@ -989,10 +986,8 @@ class LanguageModelHandler(BaseLanguageModelHandler):
                 start_event.record()
 
             for _ in range(n_steps):
-                thread = Thread(target=self.pipe, args=(dummy_chat,), kwargs=warmup_gen_kwargs)
-                thread.start()
-                for _ in self.streamer:
-                    pass
+                self.pipe(dummy_chat, **warmup_gen_kwargs)
+                self._discard_streamed_text()
 
             if self.device == "cuda":
                 end_event.record()
@@ -1118,7 +1113,7 @@ class VisionLanguageModelHandler(BaseLanguageModelHandler):
             thread = Thread(target=_locked_generate)
             thread.start()
             yield from self._stream_tokens(self.streamer, gen, language_code, ctx, runtime_config, response)
-            self._finish_transformers_generation(thread, ctx)
+            self._finish_transformers_generation(thread)
             if self.device == "mps":
                 torch.mps.empty_cache()
 
