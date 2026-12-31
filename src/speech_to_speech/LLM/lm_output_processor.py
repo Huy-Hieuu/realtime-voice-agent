@@ -60,7 +60,9 @@ class LMOutputProcessor(BaseHandler[LLMOut, TTSIn | PipelineEvent]):
         self.speculative_turns = speculative_turns
         self.text_output_queue = text_output_queue
         self.detect_llm_output_language = detect_llm_output_language
-        self._language_detector = language_detection.warm_language_detector() if detect_llm_output_language else None
+        # The assistant can answer outside Parakeet's recognition languages. Built here,
+        # because building it during the first reply blocks every stage for about a second.
+        self._language_detector = language_detection.warm_language_detector()
         self._response_key: str | None = None
         self._tool_call_ids: list[str] = []
         self._output_sequence = 0
@@ -93,9 +95,6 @@ class LMOutputProcessor(BaseHandler[LLMOut, TTSIn | PipelineEvent]):
         # A few short streamed parts can make one detectable sentence. Keep only
         # a bounded window for this response.
         self._assistant_language_probe = (self._assistant_language_probe + " " + text).strip()[-256:]
-        # The assistant can answer outside Parakeet's recognition languages.
-        if self._language_detector is None:
-            self._language_detector = language_detection.warm_language_detector()
         try:
             self._detected_assistant_language = language_detection.detect_language_from_text(
                 self._assistant_language_probe,
@@ -127,10 +126,12 @@ class LMOutputProcessor(BaseHandler[LLMOut, TTSIn | PipelineEvent]):
             )
         )
 
-    def _turn_output_allowed(self, turn_id: str | None, turn_revision: int | None) -> bool:
+    def _turn_output_allowed(
+        self, turn_id: str | None, turn_revision: int | None, *, hold_for_grace: bool = True
+    ) -> bool:
         if self.speculative_turns is None:
             return True
-        return self.speculative_turns.wait_for_gate(turn_id, turn_revision)
+        return self.speculative_turns.wait_for_gate(turn_id, turn_revision, hold_for_grace=hold_for_grace)
 
     def process(self, lm_output: LLMOut) -> Iterator[TTSIn | PipelineEvent]:
         """
@@ -213,9 +214,12 @@ class LMOutputProcessor(BaseHandler[LLMOut, TTSIn | PipelineEvent]):
             logger.warning("LMOutputProcessor received unexpected type: %s", type(lm_output))
             return
 
+        # Text goes on to TTS during the reopen grace: TTS commits the turn before
+        # its first audio, and the send loop holds the text event until then.
         if not self._turn_output_allowed(
             lm_output.turn_id,
             lm_output.turn_revision,
+            hold_for_grace=any(isinstance(part, AssistantToolCallPart) for part in lm_output.parts),
         ):
             logger.debug("Dropping stale LLM chunk for turn=%s rev=%s", lm_output.turn_id, lm_output.turn_revision)
             return

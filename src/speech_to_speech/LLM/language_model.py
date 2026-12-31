@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator, Sized
 from queue import Empty
 from threading import Lock, Thread
 from time import perf_counter
-from typing import Any, Literal, Optional, Protocol, runtime_checkable
+from typing import Any, Literal, Optional, Protocol, cast, runtime_checkable
 
 import torch
 from nltk import sent_tokenize
@@ -24,6 +24,7 @@ from transformers import (
     AutoModelForImageTextToText,
     AutoProcessor,
     AutoTokenizer,
+    CompileConfig,
     Pipeline,
     PreTrainedModel,
     PreTrainedTokenizerBase,
@@ -101,6 +102,9 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+# Static cache size for compiled decoding. A longer prompt plus reply recompiles once.
+COMPILED_CACHE_TOKENS = 8192
+
 
 @runtime_checkable
 class _Tokenizer(Protocol):
@@ -141,7 +145,6 @@ class StreamContext(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    stream_exhausted: bool = False
     cancelled: bool = False
     stopped: bool = False
     raw_generated_text: str = ""
@@ -222,7 +225,8 @@ class BaseLanguageModelHandler(BaseHandler[LLMIn, LLMOut], ABC):
     def _turn_output_allowed(self, turn_id: str | None, turn_revision: int | None) -> bool:
         if self.speculative_turns is None:
             return True
-        return self.speculative_turns.wait_for_gate(turn_id, turn_revision)
+        # The reopen grace holds audio and history downstream, not generation.
+        return self.speculative_turns.wait_for_gate(turn_id, turn_revision, hold_for_grace=False)
 
     @abstractmethod
     def _load_model(
@@ -264,18 +268,17 @@ class BaseLanguageModelHandler(BaseHandler[LLMIn, LLMOut], ABC):
         """Close the MLX generator to release resources immediately."""
         token_iter.close()
 
-    def _finish_transformers_generation(self, thread: Thread, ctx: StreamContext) -> None:
-        """Stop generation, drain unfinished output, and join the thread."""
+    def _finish_transformers_generation(self, thread: Thread) -> None:
+        """Stop generation, join the thread, and discard unread output."""
         self._cancel_criteria.cancel()
-        # TextIteratorStreamer consumes its end marker once; reading again waits
-        # for its queue timeout even though generation has already finished.
-        if not ctx.stream_exhausted:
-            try:
-                for _ in self.streamer:
-                    pass
-            except Empty:
-                pass
         thread.join(timeout=5.0)
+        # The streamer is shared: a leftover end marker would cut every later reply.
+        self._discard_streamed_text()
+
+    def _discard_streamed_text(self) -> None:
+        text_queue = cast(TextIteratorStreamer, self.streamer).text_queue
+        with text_queue.mutex:
+            text_queue.queue.clear()
 
     # ------------------------------------------------------------------
     # Shared helpers
@@ -535,7 +538,6 @@ class BaseLanguageModelHandler(BaseHandler[LLMIn, LLMOut], ABC):
             try:
                 token = next(token_iter)
             except StopIteration:
-                ctx.stream_exhausted = True
                 break
             except Empty:
                 if self._check_stop(gen, ctx):
@@ -816,7 +818,11 @@ class LanguageModelHandler(BaseLanguageModelHandler):
     pipe: Pipeline
     streamer: TextIteratorStreamer
 
-    def setup(self, **kwargs: Any) -> None:  # type: ignore[override]
+    def setup(  # type: ignore[override]
+        self, compile: bool = False, end_of_turn_threshold: float = 0.6, **kwargs: Any
+    ) -> None:
+        self._compile = compile and kwargs.get("backend", "transformers") == "transformers"
+        self.end_of_turn_threshold = end_of_turn_threshold
         super().setup(**kwargs)
         logger.info(f"LLM Backend: {self.backend}")
         self.warmup()
@@ -852,6 +858,14 @@ class LanguageModelHandler(BaseLanguageModelHandler):
                 "stopping_criteria": StoppingCriteriaList([self._cancel_criteria]),
                 **gen_kwargs,
             }
+            if self._compile:
+                # transformers compiles the decode step whenever the cache is static.
+                # The default mode avoids CUDA graphs, which fail next to the other models of the pipeline.
+                self.gen_kwargs |= {
+                    "cache_implementation": "static",
+                    "max_cache_len": COMPILED_CACHE_TOKENS,
+                    "compile_config": CompileConfig(mode="default"),
+                }
 
     def _generate(
         self,
@@ -912,14 +926,42 @@ class LanguageModelHandler(BaseLanguageModelHandler):
                 with lock:
                     if tracker is not None:
                         tracker.start_llm()
-                    self.pipe(chat_prompt, **self.gen_kwargs)
+                    # cuDNN plans each convolution again for every new prompt length,
+                    # which costs about 0.2 s per reply on a hybrid model such as Qwen3.5.
+                    with torch.backends.cudnn.flags(enabled=False):
+                        self._judge_end_of_turn(chat_messages, ctx)
+                        self.pipe(chat_prompt, **self.gen_kwargs)
 
             thread = Thread(target=_locked_pipe)
             thread.start()
             yield from self._stream_tokens(self.streamer, gen, language_code, ctx, runtime_config, response)
-            self._finish_transformers_generation(thread, ctx)
+            self._finish_transformers_generation(thread)
             if self.device == "mps":
                 torch.mps.empty_cache()
+
+    def _judge_end_of_turn(self, chat_messages: list[dict[str, Any]], ctx: StreamContext) -> None:
+        """Shorten the reopen grace when the model expects the user's message to end here."""
+        turns = self.speculative_turns
+        if turns is None or not turns.awaits_finished_check(ctx.turn_id, ctx.turn_revision):
+            return
+        assert ctx.turn_id is not None and ctx.turn_revision is not None
+        message = chat_messages[-1]
+        if message["role"] != "user" or not isinstance(message["content"], str) or not message["content"].strip():
+            return
+        words = message["content"].strip()
+        prompt = str(self.tokenizer.apply_chat_template(chat_messages, tokenize=False))
+        before, found, closing = prompt.rpartition(words)
+        if not found or not closing:
+            return
+        end_token = self.tokenizer(closing, add_special_tokens=False).input_ids[0]
+        inputs = self.tokenizer(before + words, add_special_tokens=False, return_tensors="pt").to(self.model.device)
+        with torch.inference_mode():
+            logits = self.model(**inputs, logits_to_keep=1, use_cache=False).logits[0, -1]
+        probability = logits.float().softmax(-1)[end_token].item()
+        finished = probability >= self.end_of_turn_threshold
+        logger.info("End of turn: %s (p=%.3f)", "finished" if finished else "unfinished", probability)
+        if finished:
+            turns.turn_finished(ctx.turn_id, ctx.turn_revision)
 
     def _build_compaction_generate_fn(self) -> CompactGenerateFn:
         if self.backend == "mlx":
@@ -981,6 +1023,9 @@ class LanguageModelHandler(BaseLanguageModelHandler):
                 "max_new_tokens": self.gen_kwargs["max_new_tokens"],
                 **self.gen_kwargs,
             }
+            if self._compile:
+                # The one-word reply below can be too short to reach the compiled decode step.
+                warmup_gen_kwargs["min_new_tokens"] = min(8, self.gen_kwargs["max_new_tokens"])
 
             if self.device == "cuda":
                 start_event = torch.cuda.Event(enable_timing=True)
@@ -989,10 +1034,8 @@ class LanguageModelHandler(BaseLanguageModelHandler):
                 start_event.record()
 
             for _ in range(n_steps):
-                thread = Thread(target=self.pipe, args=(dummy_chat,), kwargs=warmup_gen_kwargs)
-                thread.start()
-                for _ in self.streamer:
-                    pass
+                self.pipe(dummy_chat, **warmup_gen_kwargs)
+                self._discard_streamed_text()
 
             if self.device == "cuda":
                 end_event.record()
@@ -1118,7 +1161,7 @@ class VisionLanguageModelHandler(BaseLanguageModelHandler):
             thread = Thread(target=_locked_generate)
             thread.start()
             yield from self._stream_tokens(self.streamer, gen, language_code, ctx, runtime_config, response)
-            self._finish_transformers_generation(thread, ctx)
+            self._finish_transformers_generation(thread)
             if self.device == "mps":
                 torch.mps.empty_cache()
 

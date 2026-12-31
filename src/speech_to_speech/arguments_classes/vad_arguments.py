@@ -83,6 +83,12 @@ class VADHandlerArguments:
             "help": "Keep a soft-ended Realtime turn reopenable for this many milliseconds unless a response commits it. Default is 800 ms."
         },
     )
+    finished_reopen_ms: int = field(
+        default=0,
+        metadata={
+            "help": "When greater than 0, the local Transformers text LLM also judges whether the transcript is a finished turn (see --llm_end_of_turn_threshold). A finished turn stays reopenable for this many milliseconds when Smart Turn agrees, and for speculative_reopen_ms when it does not. Default is 0 (disabled)."
+        },
+    )
     unanswered_reopen_ms: int = field(
         default=7000,
         metadata={

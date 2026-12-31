@@ -15,7 +15,7 @@
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-0d9488.svg"></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3b82f6.svg">
   <img alt="Protocol: OpenAI Realtime over WebSocket" src="https://img.shields.io/badge/protocol-OpenAI%20Realtime-f472b6.svg">
-  <img alt="First audio p50 2.89 s" src="https://img.shields.io/badge/first%20audio%20p50-2.89%20s-ffb35c.svg">
+  <img alt="First audio p50 1.24 s" src="https://img.shields.io/badge/first%20audio%20p50-1.24%20s-ffb35c.svg">
 </p>
 
 <p align="center">
@@ -85,8 +85,45 @@ Laptop timings are slower and noisier than the GPU server numbers below, which i
 
 ## Measured results
 
-All numbers come from the Stage 0 baseline on a GPU server with the small LLM `Qwen/Qwen3.5-0.8B`.
+All numbers come from a shared GPU server with the small LLM `Qwen/Qwen3.5-0.8B`.
+Another job used the same GPU, so its load can move the numbers.
 The full method is in [docs/stage0-baseline.md](docs/stage0-baseline.md), and the record is in [docs/baselines.md](docs/baselines.md).
+
+### First audio, before and after
+
+Time from the end of the question audio to the first reply audio, on the same 40 Big Bench Audio questions and the same day, 2026-12-30.
+Each side ran three times. The table shows the middle run and the range.
+
+| | Unchanged code | Low-latency settings |
+|---|---|---|
+| First audio p50 | 2.21 s (2.16-2.43) | **1.24 s** (1.24-1.24) |
+| First audio p90 | 3.23 s (3.00-3.55) | **1.52 s** (1.52-1.54) |
+| Correct answers | 17 of 40 in every run | 16 of 40 in every run |
+
+The goal was p50 under 1.2 s and p90 under 2 s. The p90 goal is met; the p50 goal is missed by 0.04 s.
+Most of the time that is left is a deliberate wait: the agent holds its finished reply for about 1.4 s after your last word, in case you go on.
+
+**The price is more cut-off turns.** A caller who stops for a while in the middle of a turn is answered too early more often. In a separate test with inserted pauses, the low-latency settings cut off 25 of 54 turns, against 18 of 54 for the unchanged code:
+
+| Extra pause | Inside a sentence, unchanged | Inside a sentence, low-latency | After a full sentence, unchanged | After a full sentence, low-latency |
+|---|---|---|---|---|
+| 0.8 s | 0 of 12 | 0 of 12 | 1 of 6 | 4 of 6 |
+| 1.4 s | 0 of 12 | 2 of 12 | 5 of 6 | 5 of 6 |
+| 2.0 s | 6 of 12 | 8 of 12 | 6 of 6 | 6 of 6 |
+
+`--finished_reopen_ms` allows the earlier replies. Without it, the reply keeps the longer waits of the unchanged code.
+
+These settings are off by default:
+
+```bash
+speech-to-speech serve --stt parakeet-tdt --tts qwen3 --model_name Qwen/Qwen3.5-0.8B \
+  --llm_compile --stream_batch_sentences 1 --min_silence_ms 300 \
+  --speculative_reopen_ms 1440 --smart_turn_max_wait_ms 2640 --finished_reopen_ms 1000
+```
+
+A client can send its own silence time and override `--min_silence_ms`. The measured runs sent 300 ms that way, and the unchanged runs sent 900 ms.
+
+### Stage 0 baseline, 2026-11-13
 
 | What | Result | How it was measured |
 |---|---|---|
@@ -100,11 +137,12 @@ The full method is in [docs/stage0-baseline.md](docs/stage0-baseline.md), and th
 ## What I built
 
 The voice pipeline code under `src/speech_to_speech/` is existing open-source code under the Apache-2.0 license.
-I did not change how the pipeline works.
+I changed it in the places named in the first row; the rest works as before.
 My work is this:
 
 | Work | Files |
 |---|---|
+| Faster first audio, p50 2.21 s to 1.24 s on the same day. The reply is synthesized while the turn can still reopen; the LLM checks whether your words are a finished turn (`--finished_reopen_ms`); compiled token generation (`--llm_compile`); no repeated convolution planning for each prompt. Two fixes: replies cut to one word after a cancelled reply, and a one-second stall in the first reply. | [LLM/language_model.py](src/speech_to_speech/LLM/language_model.py), [LLM/lm_output_processor.py](src/speech_to_speech/LLM/lm_output_processor.py), [pipeline/speculative_turns.py](src/speech_to_speech/pipeline/speculative_turns.py), [VAD/vad_handler.py](src/speech_to_speech/VAD/vad_handler.py), [TTS/qwen3_tts_handler.py](src/speech_to_speech/TTS/qwen3_tts_handler.py) |
 | Browser console: connect, hands-free or push-to-talk mic, live transcript, animated waveform, per-turn latency panel, light and dark themes, 390px layout, and a replay mode. The server serves it at `/console/`. | [src/speech_to_speech/api/openai_realtime/console/](src/speech_to_speech/api/openai_realtime/console/), [DESIGN.md](DESIGN.md), [tests/openai_realtime/test_console_route.py](tests/openai_realtime/test_console_route.py) |
 | Session recorder: speak WAV files to a running server and save the WebSocket events and audio levels as a replay file for the console | [scripts/record_console_session.py](scripts/record_console_session.py) |
 | A seven-stage plan (baseline, dataset, STT, LLM, TTS, inference, MLOps), with models, datasets, metrics and a done-check per stage | [docs/ROADMAP.md](docs/ROADMAP.md) |

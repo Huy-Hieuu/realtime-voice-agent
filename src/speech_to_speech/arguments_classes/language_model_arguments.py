@@ -35,6 +35,20 @@ class LanguageModelHandlerArguments(LanguageModelBaseArguments):
         default=False,
         metadata={"help": "Whether to use sampling; set this to False for deterministic outputs. Default is False."},
     )
+    llm_compile: bool = field(
+        default=False,
+        metadata={
+            "help": "Compile the decode step of a text model on CUDA (Transformers static cache and torch.compile). "
+            "Each token takes about a third of the time; startup takes up to a minute longer. Default is False."
+        },
+    )
+    llm_end_of_turn_threshold: float = field(
+        default=0.6,
+        metadata={
+            "help": "Probability of the end-of-message token right after the user's words, from which a turn counts as "
+            "finished. Used only with --finished_reopen_ms. Default is 0.6, chosen for Qwen3.5-0.8B on 60 spoken questions."
+        },
+    )
     llm_is_vlm: bool = field(
         default=False,
         metadata={

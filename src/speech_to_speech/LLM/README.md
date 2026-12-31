@@ -26,6 +26,11 @@ speech-to-speech local --llm_gen_max_new_tokens 128
 
 Transformers also accepts `--llm_gen_temperature`, `--llm_gen_do_sample`, and `--llm_gen_min_new_tokens`. The MLX text path forwards the maximum token count but not those sampling settings. Shared conversation settings include `--chat_size`, `--init_chat_prompt`, `--user_role`, and `--stream_batch_sentences`. See the [argument definitions](../arguments_classes/language_model_arguments.py) for defaults.
 
+Two options of the Transformers text backend shorten the wait for the first audio. Both are off by default.
+
+- `--llm_compile` compiles the decode step on CUDA with a static cache. Tokens come about three times faster with `Qwen/Qwen3.5-0.8B`; startup takes up to a minute longer. The cache holds 8192 tokens; a longer prompt plus reply compiles again once.
+- `--finished_reopen_ms` lets the LLM check the words of each turn. The check reads the probability that the user's message ends right after the transcript. From `--llm_end_of_turn_threshold` (default 0.6) the reply may start sooner: after this many milliseconds if Smart Turn also hears a finished turn, and after `--speculative_reopen_ms` if it does not.
+
 For image input, select a vision-language model and pass `--llm_is_vlm` to use `VisionLanguageModelHandler`. MLX vision inference needs `mlx-vlm`, included in `speech-to-speech[mlx-lm]`.
 
 ## API backends

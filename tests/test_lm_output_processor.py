@@ -35,7 +35,7 @@ from speech_to_speech.pipeline.messages import (
     TokenUsage,
     TTSInput,
 )
-from speech_to_speech.pipeline.speculative_turns import SpeculativeTurnTracker
+from speech_to_speech.pipeline.speculative_turns import SpeculativeTurnTracker, TurnGateAction
 from tests.turns import reopen
 
 
@@ -537,20 +537,19 @@ def test_llm_output_language_falls_back_on_short_text_and_resets_per_response(mo
     assert code("Oui.") is None
 
 
-def test_llm_output_language_disabled_keeps_input_language_without_warming(monkeypatch):
-    monkeypatch.setattr(
-        language_detection,
-        "warm_language_detector",
-        lambda: (_ for _ in ()).throw(AssertionError("should not warm")),
-    )
+def test_llm_output_language_disabled_keeps_input_language_and_loads_the_detector_at_setup(monkeypatch):
+    loads = []
+    monkeypatch.setattr(language_detection, "warm_language_detector", lambda: loads.append(1))
     processor = LMOutputProcessor.__new__(LMOutputProcessor)
     processor.setup()
+    assert loads == [1]
 
     outputs = list(
         processor.process(LLMResponseChunk(text="Bonjour, je peux vous aider aujourd'hui.", language_code="en"))
     )
 
     assert next(item for item in outputs if isinstance(item, TTSInput)).language_code == "en"
+    assert loads == [1]
 
 
 def test_ambiguous_assistant_chunk_does_not_force_a_tts_language():
@@ -787,16 +786,16 @@ def test_pending_reopen_holds_output_until_cancelled():
     assert [type(output) for output in outputs] == [AssistantOutputEvent, TTSInput]
 
 
-def test_reopen_grace_holds_output_until_elapsed():
+def test_reopen_grace_lets_text_reach_tts_but_holds_the_end_of_response():
     tracker, processor = _tracked_processor()
-    tracker.start_reopen_grace("turn_1", 0, grace_s=0.08)
-    done, outputs, thread = _process_in_thread(processor)
+    tracker.start_reopen_grace("turn_1", 0, grace_s=0.2)
 
-    assert not done.wait(0.02)
-    assert done.wait(1.0)
-    thread.join(timeout=1.0)
+    text = list(processor.process(LLMResponseChunk(text="hello", turn_id="turn_1", turn_revision=0)))
 
-    assert [type(output) for output in outputs] == [AssistantOutputEvent, TTSInput]
+    assert [type(output) for output in text] == [AssistantOutputEvent, TTSInput]
+    assert tracker.gate("turn_1", 0).action is TurnGateAction.HOLD
+    list(processor.process(EndOfResponse(turn_id="turn_1", turn_revision=0)))
+    assert tracker.gate("turn_1", 0).action is TurnGateAction.ACCEPT
 
 
 def test_confirmed_reopen_drops_held_output():

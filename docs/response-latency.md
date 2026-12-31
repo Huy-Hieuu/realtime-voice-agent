@@ -67,7 +67,9 @@ that lock is not contended, and hold is omitted entirely when nothing held it.
 - `llm_first_tts` / `llm_first_tts_s` uses that same generation-start timestamp
   and ends immediately before the output processor yields its first nonempty,
   audio-enabled text input to TTS. It includes sentence batching or final flush,
-  the LLM-to-processor queue, speculative output gates, and language processing.
+  the LLM-to-processor queue, waits while VAD checks resumed speech, and language
+  processing. The reopen grace is not part of it: text reaches TTS during the
+  grace, Qwen3-TTS synthesizes ahead, and only the first audio waits.
   It excludes the downstream TTS queue, synthesis, and playback, so it is neither
   provider first-token time nor first-audio time. Nonstreaming replies measure
   the handoff after the complete reply. Failure fallback text also counts when
