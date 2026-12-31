@@ -98,7 +98,15 @@ Each side ran three times. The table shows the middle run and the range.
 |---|---|---|
 | First audio p50 | 2.21 s (2.16-2.43) | **1.24 s** (1.24-1.24) |
 | First audio p90 | 3.23 s (3.00-3.55) | **1.52 s** (1.52-1.54) |
+| Server `e2e` p50 / p90 | 2.71 s / 3.60 s | 1.41 s / 1.85 s |
+| VAD decision p50 | 0.96 s | 0.35 s |
+| STT p50 | 0.05 s | 0.05 s |
+| LLM to first TTS p50 | 1.37 s | 0.20 s |
+| TTS first audio p50 | 0.10 s | 0.09 s |
+| STT word error rate, 100 LibriSpeech utterances | 1.82% | 1.82% |
 | Correct answers | 17 of 40 in every run | 16 of 40 in every run |
+
+Stages overlap, so they do not add up. With the low-latency settings the VAD decision only starts the work early; it is not the end of your turn.
 
 The goal was p50 under 1.2 s and p90 under 2 s. The p90 goal is met; the p50 goal is missed by 0.04 s.
 Most of the time that is left is a deliberate wait: the agent holds its finished reply for about 1.4 s after your last word, in case you go on.
@@ -124,6 +132,8 @@ speech-to-speech serve --stt parakeet-tdt --tts qwen3 --model_name Qwen/Qwen3.5-
 A client can send its own silence time and override `--min_silence_ms`. The measured runs sent 300 ms that way, and the unchanged runs sent 900 ms.
 
 ### Stage 0 baseline, 2026-11-13
+
+These are the first measurements, kept as a record. The latest numbers are in the table above.
 
 | What | Result | How it was measured |
 |---|---|---|
