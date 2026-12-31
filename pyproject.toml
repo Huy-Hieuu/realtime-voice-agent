@@ -93,6 +93,9 @@ mlx-lm = [
 ]
 nemo = [
     "nemo_toolkit[asr]",
+    # Older wandb needs pathtools, which does not build on Python 3.12+. uv falls back
+    # to it because protobuf 8 pre-releases conflict with the protobuf<8 of current wandb.
+    "wandb>=0.16",
 ]
 omnivoice = [
     "omnivoice>=0.2.1",
